@@ -175,7 +175,18 @@ public class NintendoSwitchBatteryProvider : IBluetoothBatteryProvider
 
                 if (handle.IsInvalid) return null;
 
-                byte[] buffer = new byte[64];
+                // Windows requires the complete HID input report length; some
+                // Bluetooth Switch-compatible pads report more than 64 bytes.
+                if (!NativeMethods.HidD_GetPreparsedData(handle, out var preparsed)) return null;
+                ushort inputLength;
+                try
+                {
+                    if (NativeMethods.HidP_GetCaps(preparsed, out var caps) < 0) return null;
+                    inputLength = caps.InputReportByteLength;
+                }
+                finally { NativeMethods.HidD_FreePreparsedData(preparsed); }
+                if (inputLength < 3 || inputLength > 4096) return null;
+                byte[] buffer = new byte[inputLength];
                 bool success = NativeMethods.ReadFile(handle, buffer, (uint)buffer.Length, out uint read, IntPtr.Zero);
                 if (!success || read <= 0) return null;
 
@@ -339,6 +350,23 @@ public class NintendoSwitchBatteryProvider : IBluetoothBatteryProvider
             uint nNumberOfBytesToRead,
             out uint lpNumberOfBytesRead,
             IntPtr lpOverlapped);
+
+        [DllImport("hid.dll")]
+        public static extern bool HidD_GetPreparsedData(SafeFileHandle device, out IntPtr data);
+        [DllImport("hid.dll")]
+        public static extern bool HidD_FreePreparsedData(IntPtr data);
+        [DllImport("hid.dll")]
+        public static extern int HidP_GetCaps(IntPtr data, out HidCaps caps);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct HidCaps
+        {
+            public ushort Usage, UsagePage, InputReportByteLength, OutputReportByteLength, FeatureReportByteLength;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 17)] public ushort[] Reserved;
+            public ushort NumberLinkCollectionNodes, NumberInputButtonCaps, NumberInputValueCaps, NumberInputDataIndices;
+            public ushort NumberOutputButtonCaps, NumberOutputValueCaps, NumberOutputDataIndices;
+            public ushort NumberFeatureButtonCaps, NumberFeatureValueCaps, NumberFeatureDataIndices;
+        }
     }
 
     public void Dispose()
