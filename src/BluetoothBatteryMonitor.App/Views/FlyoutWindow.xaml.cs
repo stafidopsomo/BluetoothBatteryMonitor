@@ -5,6 +5,8 @@ using System.Windows.Media.Animation;
 using BluetoothBatteryMonitor.App.Helpers;
 using BluetoothBatteryMonitor.App.Services.System;
 using BluetoothBatteryMonitor.App.ViewModels;
+using BluetoothBatteryMonitor.App.Models;
+using System.Windows.Input;
 using Wpf.Ui.Controls;
 
 namespace BluetoothBatteryMonitor.App.Views;
@@ -17,6 +19,9 @@ public partial class FlyoutWindow : FluentWindow
     private bool _hasRendered;
     private bool _isChildContextMenuOpen;
     private DateTime _lastDeactivatedTime = DateTime.MinValue;
+    private bool _pinned;
+    private double? _savedLeft;
+    private double? _savedTop;
 
     public bool IsFlyoutOpen => Visibility == Visibility.Visible && !_isHiding;
     public DateTime LastDeactivatedTime => _lastDeactivatedTime;
@@ -26,6 +31,11 @@ public partial class FlyoutWindow : FluentWindow
     {
         InitializeComponent();
         DataContext = viewModel;
+        var settings = AppSettings.Load();
+        _pinned = settings.PinWindow;
+        _savedLeft = settings.WindowLeft;
+        _savedTop = settings.WindowTop;
+        UpdatePinButton();
 
         try
         {
@@ -48,7 +58,7 @@ public partial class FlyoutWindow : FluentWindow
                 // When child menu closes, hide flyout if it lost focus (clicked outside)
                 Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, new Action(() =>
                 {
-                    if (!_isChildContextMenuOpen && !IsActive && !IsKeyboardFocusWithin)
+                    if (!_pinned && !_isChildContextMenuOpen && !IsActive && !IsKeyboardFocusWithin)
                     {
                         HideFlyout();
                     }
@@ -110,6 +120,16 @@ public partial class FlyoutWindow : FluentWindow
     /// </summary>
     public void RepositionFlyout()
     {
+        if (_savedLeft.HasValue && _savedTop.HasValue &&
+            _savedLeft.Value >= SystemParameters.VirtualScreenLeft - Width + 80 &&
+            _savedLeft.Value < SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 80 &&
+            _savedTop.Value >= SystemParameters.VirtualScreenTop &&
+            _savedTop.Value < SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 80)
+        {
+            Left = _savedLeft.Value;
+            Top = _savedTop.Value;
+            return;
+        }
         double w = ActualWidth > 0 ? ActualWidth : (Width > 0 ? Width : 416);
         double h = ActualHeight;
 
@@ -271,7 +291,7 @@ public partial class FlyoutWindow : FluentWindow
 
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
-        if (DisableAutoClose) return;
+        if (DisableAutoClose || _pinned) return;
 
         _lastDeactivatedTime = DateTime.UtcNow;
 
@@ -287,5 +307,36 @@ public partial class FlyoutWindow : FluentWindow
     private void OnCloseClick(object sender, RoutedEventArgs e)
     {
         HideFlyout();
+    }
+
+    private void OnHeaderMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left || e.ButtonState != MouseButtonState.Pressed) return;
+        DragMove();
+        _savedLeft = Left;
+        _savedTop = Top;
+        SaveWindowState();
+    }
+
+    private void OnPinClick(object sender, RoutedEventArgs e)
+    {
+        _pinned = !_pinned;
+        UpdatePinButton();
+        SaveWindowState();
+    }
+
+    private void UpdatePinButton()
+    {
+        PinButton.Content = _pinned ? "Unpin" : "Pin";
+        PinButton.ToolTip = _pinned ? "Unpin window" : "Keep window visible and on top";
+    }
+
+    private void SaveWindowState()
+    {
+        var settings = AppSettings.Load();
+        settings.PinWindow = _pinned;
+        settings.WindowLeft = _savedLeft;
+        settings.WindowTop = _savedTop;
+        settings.Save();
     }
 }

@@ -50,6 +50,7 @@
 
             <!-- 1. Başlık Çubuğu -->
             <Border Grid.Row="0"
+                    MouseLeftButtonDown="OnHeaderMouseDown"
                     Padding="16,14,16,10"
                     BorderThickness="0,0,0,1"
                     BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}">
@@ -78,13 +79,16 @@
                     </StackPanel>
 
                     <!-- Yenile Butonu -->
-                    <ui:Button Grid.Column="1"
+                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                    <Button x:Name="PinButton" Content="📌" ToolTip="Pin window on top" Click="OnPinClick" Margin="0,0,6,0" Padding="8,6" />
+                    <ui:Button
                                Appearance="Secondary"
                                Icon="{ui:SymbolIcon ArrowClockwise24}"
                                ToolTip="{DynamicResource Flyout_RefreshTooltip}"
                                Command="{Binding RefreshDevicesAsyncCommand}"
                                VerticalAlignment="Center"
                                Padding="8,6" />
+                    </StackPanel>
                 </Grid>
             </Border>
 

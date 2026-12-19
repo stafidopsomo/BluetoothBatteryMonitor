@@ -13,8 +13,11 @@ public class AppSettings
     public int CriticalBatteryThreshold { get; set; } = 10;
     public int RefreshIntervalSeconds { get; set; } = 60;
     public bool ShowBatteryPercentageInTray { get; set; } = true;
-    public bool AutoSwitchAudioEndpoint { get; set; } = true;
-    public bool EnableRestApi { get; set; } = true;
+    public bool AutoSwitchAudioEndpoint { get; set; } = false;
+    public bool EnableRestApi { get; set; } = false;
+    public bool PinWindow { get; set; }
+    public double? WindowLeft { get; set; }
+    public double? WindowTop { get; set; }
     public int RestApiPort { get; set; } = 23253;
     public string Theme { get; set; } = "System"; // "System", "Dark", "Light"
     public string Language { get; set; } = "en"; // "en", "tr"
