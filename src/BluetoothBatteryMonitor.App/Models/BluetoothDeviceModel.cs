@@ -12,6 +12,14 @@ public class BluetoothDeviceModel
 
     public int? BatteryLevel { get; set; }
     public bool IsCharging { get; set; }
+    public DateTime? ChargeReportedAt { get; set; }
+    public bool ChargeReported => ChargeReportedAt.HasValue;
+    // A Switch report carries a category, not a percent.
+    public int? SwitchBatteryStep { get; set; }
+    public string? SwitchBatteryText => SwitchBatteryStep switch
+    {
+        4 => "Full", 3 => "Medium", 2 => "Low", 1 => "Critical", 0 => "Empty", _ => null
+    };
     public bool IsConnected { get; set; } = false;
     public string ConnectionStatusText
     {

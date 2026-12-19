@@ -54,7 +54,7 @@ public class WindowsPnpBatteryProvider : IBluetoothBatteryProvider
                     continue;
 
                 int? battery = ExtractBatteryLevel(info);
-                if (battery.HasValue)
+                if (battery is >= 0 and <= 100)
                 {
                     string cleanName = CleanDeviceName(info.Name);
                     var devType = DetectDeviceType(cleanName, info.Id);
@@ -152,8 +152,9 @@ public class WindowsPnpBatteryProvider : IBluetoothBatteryProvider
 
     private async void OnDeviceWatcherAdded(DeviceWatcher sender, DeviceInformation info)
     {
+        if (info.Properties.TryGetValue("System.Devices.Present", out var present) && present is false) return;
         int? battery = ExtractBatteryLevel(info);
-        if (battery.HasValue)
+        if (battery is >= 0 and <= 100)
         {
             string cleanName = CleanDeviceName(info.Name);
             var devType = DetectDeviceType(cleanName, info.Id);
@@ -190,7 +191,7 @@ public class WindowsPnpBatteryProvider : IBluetoothBatteryProvider
     {
         if (infoUpdate.Properties.TryGetValue(PnpBatteryKey, out var pnpObj) && pnpObj != null)
         {
-            if (int.TryParse(pnpObj.ToString(), out int level))
+            if (int.TryParse(pnpObj.ToString(), out int level) && level is >= 0 and <= 100)
             {
                 var model = new BluetoothDeviceModel
                 {
@@ -227,13 +228,13 @@ public class WindowsPnpBatteryProvider : IBluetoothBatteryProvider
 
         if (full.Contains("xbox") || full.Contains("controller") || full.Contains("gamepad") || full.Contains("dualshock") || full.Contains("dualsense"))
             return DeviceType.Gamepad;
-        if (full.Contains("mouse") || full.Contains("fare"))
+        if (full.Contains("mx master") || full.Contains("logi m650") || full.Contains("mouse") || full.Contains("fare"))
             return DeviceType.Mouse;
-        if (full.Contains("keyboard") || full.Contains("klavye"))
+        if (full.Contains("rk n80") || full.Contains("keyboard") || full.Contains("klavye"))
             return DeviceType.Keyboard;
         if (full.Contains("airpod") || full.Contains("buds") || full.Contains("tws"))
             return DeviceType.Earbuds;
-        if (full.Contains("headset") || full.Contains("headphone") || full.Contains("wh-"))
+        if (full.Contains("hecate g33bt") || full.Contains("headset") || full.Contains("headphone") || full.Contains("wh-"))
             return DeviceType.Headphones;
         if (full.Contains("speaker") || full.Contains("hoparlör") || full.Contains("jbl") || full.Contains("mifa") || full.Contains("soundcore"))
             return DeviceType.Speaker;

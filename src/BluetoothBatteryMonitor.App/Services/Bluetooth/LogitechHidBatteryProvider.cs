@@ -138,6 +138,58 @@ public class LogitechHidBatteryProvider : IBluetoothBatteryProvider
         return list;
     }
 
+    // MX Master 2S exposes a vendor collection separate from its standard
+    // mouse and keyboard interfaces. Probe only the same Bluetooth address.
+    internal static async Task<LogitechBatteryInfo?> ReadMx2sAsync(ulong address, CancellationToken token)
+    {
+        if (address == 0) return null;
+        try
+        {
+            var selector = $"System.Devices.InterfaceClassGuid:=\"{HidInterfaceGuid}\"";
+            var devices = await DeviceInformation.FindAllAsync(selector).AsTask(token);
+            foreach (var dev in devices.Where(d =>
+                d.Id.Contains("VID&02046D_PID&B019", StringComparison.OrdinalIgnoreCase) &&
+                d.Id.Contains($"_{address:X12}&", StringComparison.OrdinalIgnoreCase)))
+            {
+                using var handle = NativeMethods.CreateFile(dev.Id, NativeMethods.GENERIC_READ | NativeMethods.GENERIC_WRITE,
+                    NativeMethods.FILE_SHARE_READ | NativeMethods.FILE_SHARE_WRITE, IntPtr.Zero,
+                    NativeMethods.OPEN_EXISTING, NativeMethods.FILE_FLAG_OVERLAPPED, IntPtr.Zero);
+                if (handle.IsInvalid || !NativeMethods.HidD_GetPreparsedData(handle, out var data)) continue;
+                try
+                {
+                    if (NativeMethods.HidP_GetCaps(data, out var caps) < 0 ||
+                        caps is not { UsagePage: 0xFF43, Usage: 0x202, InputReportByteLength: 20, OutputReportByteLength: 20 })
+                        continue;
+                }
+                finally { NativeMethods.HidD_FreePreparsedData(data); }
+
+                using var stream = new FileStream(handle, FileAccess.ReadWrite, 1, true);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                deadline.CancelAfter(1200);
+                async Task<byte[]?> ReadFeature(byte index)
+                {
+                    byte[] request = new byte[20];
+                    request[0] = 0x11;
+                    request[1] = 0xFF;
+                    request[2] = index;
+                    request[3] = 0x0D; // Function zero, software ID 13
+                    if (index == 0) request[4] = 0x10; // IRoot.getFeature(0x1000)
+                    await stream.WriteAsync(request, deadline.Token);
+                    var reply = new byte[20];
+                    while (await stream.ReadAsync(reply, deadline.Token) == reply.Length)
+                        if (reply.AsSpan(0, 4).SequenceEqual(request.AsSpan(0, 4))) return reply;
+                    return null;
+                }
+                var root = await ReadFeature(0);
+                if (root == null || root[4] is 0 or >= 0x80) return null;
+                var status = await ReadFeature(root[4]);
+                return status != null && TryParseLogitechBatteryReport(status, out var battery) ? battery : null;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException) { }
+        return null;
+    }
+
     /// <summary>
     /// Queries battery report from HID++ 2.0 device (K380 etc.) via Win32 HID API.
     /// </summary>
@@ -279,16 +331,17 @@ public class LogitechHidBatteryProvider : IBluetoothBatteryProvider
             // HID++ 2.0 Feature 0x1000 (Battery Status) format:
             // report[4]: Discharging / battery percentage (0-100)
             // report[5]: Next level threshold
-            // report[6]: Charging status (0=Discharging, 1=Charging, 2=Full)
+            // report[6]: Charging status (0=Discharging, 1=Charging, 2=Almost full, 3=Full)
             byte percentage = report[4];
             if (percentage <= 100)
             {
                 byte chargeStatus = report[6];
-                bool isCharging = chargeStatus == 1 || chargeStatus == 2;
+                if (chargeStatus > 4) return false;
+                bool isCharging = chargeStatus is 1 or 2 or 4;
                 string statusDesc = chargeStatus switch
                 {
-                    1 => "Charging",
-                    2 => "Full",
+                    1 or 2 or 4 => "Charging",
+                    3 => "Full",
                     _ => "Discharging"
                 };
 

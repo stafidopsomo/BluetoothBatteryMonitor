@@ -21,7 +21,7 @@ public class NintendoSwitchTests
         bool success = AppNintendo.TryParseNintendoReport(report, out int? level, out bool isCharging);
 
         Assert.True(success);
-        Assert.Equal(100, level);
+        Assert.Equal(4, level);
         Assert.False(isCharging);
     }
 
@@ -37,7 +37,7 @@ public class NintendoSwitchTests
         bool success = AppNintendo.TryParseNintendoReport(report, out int? level, out bool isCharging);
 
         Assert.True(success);
-        Assert.Equal(70, level);
+        Assert.Equal(3, level);
         Assert.True(isCharging);
     }
 
@@ -68,7 +68,7 @@ public class NintendoSwitchTests
         bool success = AppNintendo.TryParseNintendoReport(report, out int? level, out bool isCharging);
 
         Assert.True(success);
-        Assert.Equal(10, level);
+        Assert.Equal(1, level);
         Assert.False(isCharging);
     }
 

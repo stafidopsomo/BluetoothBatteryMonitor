@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Concurrent;
+using System.IO;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -12,12 +12,12 @@ using BluetoothBatteryMonitor.App.Models;
 namespace BluetoothBatteryMonitor.App.Services.Bluetooth;
 
 public record NintendoBatteryInfo(
-    int BatteryLevel,
+    int Step,
     bool IsCharging,
     string ModelName);
 
 /// <summary>
-/// Provider that parses Bluetooth HID telemetry reports (Report 0x21, 0x30, 0x31, 0x3F)
+/// Provider that parses Bluetooth HID telemetry reports (Report 0x21, 0x30, 0x31)
 /// for Nintendo Switch Joy-Con (L), Joy-Con (R), and Pro Controller wireless gamepads.
 /// </summary>
 public class NintendoSwitchBatteryProvider : IBluetoothBatteryProvider
@@ -36,8 +36,9 @@ public class NintendoSwitchBatteryProvider : IBluetoothBatteryProvider
     public const ushort PidProController = 0x2009;
     public const ushort PidJoyConChargingGrip = 0x200E;
 
-    private readonly ConcurrentDictionary<string, BluetoothDeviceModel> _devices = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, Task<NintendoBatteryInfo?>> _pendingHidReads = new(StringComparer.OrdinalIgnoreCase);
+    private const string ContainerKey = "System.Devices.ContainerId";
+    private readonly SemaphoreSlim _scan = new(1, 1);
+    private int _sequence;
     private CancellationTokenSource? _monitoringCts;
     private Task? _monitoringTask;
     private bool _isMonitoring;
@@ -47,13 +48,15 @@ public class NintendoSwitchBatteryProvider : IBluetoothBatteryProvider
     {
         var resultList = new List<BluetoothDeviceModel>();
 
+        if (!await _scan.WaitAsync(0, cancellationToken)) return resultList;
+        var byContainer = new Dictionary<Guid, BluetoothDeviceModel>();
         try
         {
             // 1. Scan PnP devices
             string aqs = $"(System.Devices.DeviceInstanceId:~~\"{NintendoVendorId}\" OR System.Devices.DeviceInstanceId:~~\"VID&0002057E\")";
             var props = new[]
             {
-                PnpBatteryKey,
+                PnpBatteryKey, ContainerKey,
                 "System.Devices.Present",
                 "System.ItemNameDisplay",
                 "System.Devices.Connected"
@@ -72,16 +75,13 @@ public class NintendoSwitchBatteryProvider : IBluetoothBatteryProvider
                 int? pnpBattery = null;
                 if (dev.Properties.TryGetValue(PnpBatteryKey, out var val) && val != null && int.TryParse(val.ToString(), out int b))
                 {
-                    pnpBattery = b;
+                    if (b is >= 0 and <= 100) pnpBattery = b;
                 }
 
-                bool isConnected = false;
-                if (dev.Properties.TryGetValue("System.Devices.Aep.IsConnected", out var aepVal) && aepVal is bool ac)
-                {
-                    isConnected = ac;
-                }
-
-
+                // Bluetooth HID interface paths omit the radio address. Keep the
+                // actual Bluetooth service node for connection checks and identity.
+                bool bluetooth = dev.Id.Contains("VID&0002057E", StringComparison.OrdinalIgnoreCase);
+                if (bluetooth && !dev.Id.StartsWith(@"BTHENUM\{00001124-", StringComparison.OrdinalIgnoreCase)) continue;
                 var model = new BluetoothDeviceModel
                 {
                     Id = dev.Id,
@@ -89,18 +89,20 @@ public class NintendoSwitchBatteryProvider : IBluetoothBatteryProvider
                     ModelName = modelName,
                     DeviceType = DeviceType.Gamepad,
                     BatteryLevel = pnpBattery,
-                    IsConnected = isConnected,
+                    IsConnected = dev.Properties["System.Devices.Connected"] is true,
                     BluetoothAddress = BluetoothDeviceModel.ExtractMacAddress(dev.Id),
                     ProviderSource = "Nintendo Switch HID (PnP)",
                     LastUpdated = DateTime.Now
                 };
 
                 resultList.Add(model);
+                if (dev.Properties[ContainerKey] is Guid key && key != Guid.Empty)
+                    byContainer[key] = model;
             }
 
             // 2. Win32 HID Interface Telemetry Reports
             string hidSelector = $"System.Devices.InterfaceClassGuid:=\"{HidInterfaceGuid}\"";
-            var hidDevices = await DeviceInformation.FindAllAsync(hidSelector).AsTask(cancellationToken);
+            var hidDevices = await DeviceInformation.FindAllAsync(hidSelector, new[] { ContainerKey }).AsTask(cancellationToken);
 
             var nintendoHid = hidDevices
                 .Where(d => d.Id.Contains(NintendoVendorId, StringComparison.OrdinalIgnoreCase) ||
@@ -114,94 +116,80 @@ public class NintendoSwitchBatteryProvider : IBluetoothBatteryProvider
                 ushort pid = ExtractPid(hidDev.Id);
                 if (!IsNintendoControllerPid(pid)) continue;
 
-                var read = _pendingHidReads.GetOrAdd(hidDev.Id, path => QueryHidTelemetryAsync(path, pid, CancellationToken.None));
-                NintendoBatteryInfo? telemetry = null;
-                try { telemetry = await read.WaitAsync(TimeSpan.FromMilliseconds(750), cancellationToken); }
-                catch (TimeoutException) { }
-                finally { if (read.IsCompleted) _pendingHidReads.TryRemove(hidDev.Id, out _); }
-                if (telemetry != null)
+                var parent = hidDev.Properties[ContainerKey] is Guid key ? byContainer.GetValueOrDefault(key) : null;
+                bool canRequest = pid == PidProController && parent?.BluetoothAddress > 0 &&
+                    hidDev.Id.Contains("VID&0002057E_PID&2009", StringComparison.OrdinalIgnoreCase);
+                var telemetry = await QueryHidTelemetryAsync(hidDev.Id, pid, canRequest, cancellationToken);
+                if (telemetry == null) continue;
+                if (parent == null)
                 {
-                    string modelName = telemetry.ModelName;
-                    var model = new BluetoothDeviceModel
+                    parent = new BluetoothDeviceModel
                     {
-                        Id = hidDev.Id,
-                        Name = modelName,
-                        ModelName = modelName,
-                        DeviceType = DeviceType.Gamepad,
-                        BatteryLevel = telemetry.BatteryLevel,
-                        IsCharging = telemetry.IsCharging,
-                        IsConnected = true,
-                        BluetoothAddress = BluetoothDeviceModel.ExtractMacAddress(hidDev.Id),
-                        ProviderSource = "Nintendo Switch HID (Telemetry)",
-                        LastUpdated = DateTime.Now
+                        Id = hidDev.Id, Name = telemetry.ModelName, ModelName = telemetry.ModelName,
+                        DeviceType = DeviceType.Gamepad, BluetoothAddress = BluetoothDeviceModel.ExtractMacAddress(hidDev.Id)
                     };
-
-                    var existingIdx = resultList.FindIndex(d => d.Matches(model));
-                    if (existingIdx >= 0)
-                    {
-                        resultList[existingIdx] = model;
-                    }
-                    else
-                    {
-                        resultList.Add(model);
-                    }
-
-                    _devices[model.Id] = model;
+                    resultList.Add(parent);
                 }
+                parent.SwitchBatteryStep = telemetry.Step;
+                parent.IsCharging = telemetry.IsCharging;
+                parent.ChargeReportedAt = DateTime.Now;
+                parent.IsConnected = true;
+                parent.ProviderSource = "Nintendo Switch HID (Telemetry)";
+                parent.LastUpdated = DateTime.Now;
             }
         }
-        catch
-        {
-            // Suppress scan error
-        }
-
+        catch (Exception ex) { global::System.Diagnostics.Debug.WriteLine(ex.Message); }
+        finally { _scan.Release(); }
         return resultList;
     }
 
-    private static Task<NintendoBatteryInfo?> QueryHidTelemetryAsync(string devicePath, ushort pid, CancellationToken cancellationToken)
+    private async Task<NintendoBatteryInfo?> QueryHidTelemetryAsync(string path, ushort pid, bool canRequest, CancellationToken token)
     {
-        return Task.Run(() =>
+        try
         {
+            using var writable = canRequest ? NativeMethods.Open(path, true) : null;
+            bool query = writable is { IsInvalid: false };
+            using var handle = query ? writable! : NativeMethods.Open(path, false);
+            if (handle.IsInvalid || !NativeMethods.HidD_GetPreparsedData(handle, out var data)) return null;
+            NativeMethods.HidCaps caps;
             try
             {
-                using var handle = NativeMethods.CreateFile(
-                    devicePath,
-                    NativeMethods.GENERIC_READ,
-                    NativeMethods.FILE_SHARE_READ | NativeMethods.FILE_SHARE_WRITE,
-                    IntPtr.Zero,
-                    NativeMethods.OPEN_EXISTING,
-                    0,
-                    IntPtr.Zero);
-
-                if (handle.IsInvalid) return null;
-
-                // Windows requires the complete HID input report length; some
-                // Bluetooth Switch-compatible pads report more than 64 bytes.
-                if (!NativeMethods.HidD_GetPreparsedData(handle, out var preparsed)) return null;
-                ushort inputLength;
-                try
-                {
-                    if (NativeMethods.HidP_GetCaps(preparsed, out var caps) < 0) return null;
-                    inputLength = caps.InputReportByteLength;
-                }
-                finally { NativeMethods.HidD_FreePreparsedData(preparsed); }
-                if (inputLength < 3 || inputLength > 4096) return null;
-                byte[] buffer = new byte[inputLength];
-                bool success = NativeMethods.ReadFile(handle, buffer, (uint)buffer.Length, out uint read, IntPtr.Zero);
-                if (!success || read <= 0) return null;
-
-                if (TryParseNintendoReport(buffer, out var level, out var charging) && level.HasValue)
-                {
-                    return new NintendoBatteryInfo(level.Value, charging, GetNintendoModelName(pid));
-                }
+                if (NativeMethods.HidP_GetCaps(data, out caps) < 0) return null;
             }
-            catch
+            finally { NativeMethods.HidD_FreePreparsedData(data); }
+
+            if (caps.InputReportByteLength is < 15 or > 4096) return null;
+            using var stream = new FileStream(handle, query ? FileAccess.ReadWrite : FileAccess.Read, 1, true);
+            byte[] buffer = new byte[caps.InputReportByteLength];
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(1100);
+            var pending = stream.ReadAsync(buffer, deadline.Token).AsTask();
+            // Prefer a passive full report if Steam or a game already enabled it.
+            if (query && caps is { UsagePage: 1, Usage: 5, OutputReportByteLength: 49, InputReportByteLength: 362 })
             {
-                // Read error
+                await Task.WhenAny(pending, Task.Delay(100, deadline.Token));
+                if (!pending.IsCompleted || (await pending >= 3 && buffer[0] == 0x3F))
+                {
+                    // Request device info (0x02) for its shared battery header.
+                    // Neutral rumble, no change of input mode or pairing.
+                    byte[] request = new byte[caps.OutputReportByteLength];
+                    byte[] header = [1, (byte)(_sequence++ & 15), 0, 1, 0x40, 0x40, 0, 1, 0x40, 0x40, 2];
+                    header.CopyTo(request, 0);
+                    await stream.WriteAsync(request, deadline.Token);
+                }
             }
 
-            return null;
-        }, cancellationToken);
+            while (await pending >= 15)
+            {
+                if (TryParseNintendoReport(buffer, out int? step, out bool charging) && step.HasValue)
+                    return new NintendoBatteryInfo(step.Value, charging, GetNintendoModelName(pid));
+                pending = stream.ReadAsync(buffer, deadline.Token).AsTask();
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return null;
     }
 
     public void StartMonitoring()
@@ -261,9 +249,9 @@ public class NintendoSwitchBatteryProvider : IBluetoothBatteryProvider
     /// Parses battery-bearing Nintendo Switch HID Input Reports 0x21, 0x30 and 0x31.
     /// Simple HID report 0x3F contains buttons, not battery information.
     /// </summary>
-    public static bool TryParseNintendoReport(byte[] report, out int? batteryLevel, out bool isCharging)
+    public static bool TryParseNintendoReport(byte[] report, out int? batteryStep, out bool isCharging)
     {
-        batteryLevel = null;
+        batteryStep = null;
         isCharging = false;
 
         if (report == null || report.Length < 3)
@@ -278,18 +266,9 @@ public class NintendoSwitchBatteryProvider : IBluetoothBatteryProvider
             byte batByte = report[2];
             int nibble = (batByte >> 4) & 0x0F;
 
-            isCharging = (nibble & 0x01) != 0;
-            int levelStep = (nibble >> 1) & 0x07;
-
-            batteryLevel = levelStep switch
-            {
-                >= 4 => 100,
-                3 => 70,
-                2 => 30,
-                1 => 10,
-                _ => 0
-            };
-
+            if (nibble > 9) return false;
+            isCharging = (nibble & 1) != 0;
+            batteryStep = nibble >> 1;
             return true;
         }
 
@@ -343,13 +322,10 @@ public class NintendoSwitchBatteryProvider : IBluetoothBatteryProvider
             uint dwFlagsAndAttributes,
             IntPtr hTemplateFile);
 
-        [DllImport("kernel32.dll", SetLastError = true)]
-        public static extern bool ReadFile(
-            SafeFileHandle hFile,
-            byte[] lpBuffer,
-            uint nNumberOfBytesToRead,
-            out uint lpNumberOfBytesRead,
-            IntPtr lpOverlapped);
+        public static SafeFileHandle Open(string path, bool write) =>
+            CreateFile(path, GENERIC_READ | (write ? 0x40000000u : 0u),
+                FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING,
+                0x40000000 /* FILE_FLAG_OVERLAPPED */, IntPtr.Zero);
 
         [DllImport("hid.dll")]
         public static extern bool HidD_GetPreparsedData(SafeFileHandle device, out IntPtr data);
@@ -376,6 +352,5 @@ public class NintendoSwitchBatteryProvider : IBluetoothBatteryProvider
 
         StopMonitoring();
         _monitoringCts?.Dispose();
-        _devices.Clear();
     }
 }

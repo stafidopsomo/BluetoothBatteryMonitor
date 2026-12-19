@@ -42,10 +42,15 @@ public partial class DeviceItemViewModel : ObservableObject
     private Brush _batteryBrush = new SolidColorBrush(Color.FromRgb(16, 185, 129));
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ChargingStatusText))]
     private bool _isCharging;
 
-    public string ChargingStatusText => IsCharging ? "Charging" : "Charging status unavailable";
+    [ObservableProperty]
+    private string _chargingStatusText = string.Empty;
+
+    [ObservableProperty]
+    private bool _isBatteryCategory;
+
+    private readonly BatteryTrend _trend = new();
 
     [ObservableProperty]
     private bool _isConnected = false;
@@ -244,6 +249,10 @@ public partial class DeviceItemViewModel : ObservableObject
         IsConnected = model.IsConnected;
         ConnectionStatusText = model.ConnectionStatusText;
         IsCharging = model.IsCharging;
+        bool rising = model.Name.Trim().Equals("RK N80", StringComparison.OrdinalIgnoreCase) &&
+            _trend.Observe(model.BatteryLevel, model.LastUpdated, DateTime.Now);
+        ChargingStatusText = IsCharging ? "Charging" : model.ChargeReported ? "Not charging" :
+            rising ? "Likely charging · level rising" : "Charging status unavailable";
         IconSymbol = GetSymbolForDeviceType(model.Type);
 
         // Audio endpoint matching (Quick Volume Control)
@@ -348,8 +357,15 @@ public partial class DeviceItemViewModel : ObservableObject
         }
 
         int? effectiveBattery = model.EffectiveBatteryLevel;
-        HasBattery = effectiveBattery.HasValue;
-        if (effectiveBattery.HasValue)
+        IsBatteryCategory = model.SwitchBatteryStep.HasValue;
+        HasBattery = effectiveBattery.HasValue || IsBatteryCategory;
+        if (model.SwitchBatteryStep is int step)
+        {
+            BatteryProgress = step * 25;
+            BatteryText = $"{model.SwitchBatteryText} · {step}/4";
+            BatteryBrush = GetBrushForLevel(step switch { 0 or 1 => 5, 2 => 20, _ => 100 }, model.IsCharging);
+        }
+        else if (effectiveBattery.HasValue)
         {
             BatteryProgress = Math.Clamp(effectiveBattery.Value, 0, 100);
             BatteryText = LocalizationService.FormatPercent(BatteryProgress);

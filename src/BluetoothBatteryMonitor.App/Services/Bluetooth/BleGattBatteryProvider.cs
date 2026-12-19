@@ -48,23 +48,40 @@ public class BleGattBatteryProvider : IBluetoothBatteryProvider
             if ((device.Name ?? info.Name ?? "").Contains("RK N80", StringComparison.OrdinalIgnoreCase)) return null;
             var services = await device.GetGattServicesForUuidAsync(GattServiceUuids.Battery, BluetoothCacheMode.Uncached).AsTask(token);
             if (services.Status != GattCommunicationStatus.Success || services.Services.Count == 0) return null;
-            foreach (var service in services.Services)
+            try
             {
-                var chars = await service.GetCharacteristicsForUuidAsync(GattCharacteristicUuids.BatteryLevel, BluetoothCacheMode.Uncached).AsTask(token);
-                if (chars.Status != GattCommunicationStatus.Success || chars.Characteristics.Count == 0) continue;
-                var characteristic = chars.Characteristics[0];
-                var reading = await characteristic.ReadValueAsync(BluetoothCacheMode.Uncached).AsTask(token);
-                if (reading.Status != GattCommunicationStatus.Success || reading.Value == null) continue;
-                byte[] data = reading.Value.ToArray();
-                if (data.Length == 0 || data[0] > 100) continue;
-                var model = new BluetoothDeviceModel
+                foreach (var service in services.Services)
                 {
-                    Id = info.Id, Name = !string.IsNullOrWhiteSpace(device.Name) ? device.Name : info.Name ?? "Unknown device",
-                    BatteryLevel = data[0], IsConnected = true, DeviceType = DetectDeviceType(info.Name),
-                    BluetoothAddress = device.BluetoothAddress != 0 ? device.BluetoothAddress : BluetoothDeviceModel.ExtractMacAddress(info.Id),
-                    ProviderSource = "BLE GATT", LastUpdated = DateTime.Now
-                };
-                return model;
+                    var chars = await service.GetCharacteristicsForUuidAsync(GattCharacteristicUuids.BatteryLevel, BluetoothCacheMode.Uncached).AsTask(token);
+                    if (chars.Status != GattCommunicationStatus.Success || chars.Characteristics.Count == 0) continue;
+                    var characteristic = chars.Characteristics[0];
+                    var reading = await characteristic.ReadValueAsync(BluetoothCacheMode.Uncached).AsTask(token);
+                    if (reading.Status != GattCommunicationStatus.Success || reading.Value == null) continue;
+                    byte[] data = reading.Value.ToArray();
+                    if (data.Length == 0 || data[0] > 100) continue;
+                    var model = new BluetoothDeviceModel
+                    {
+                        Id = info.Id, Name = !string.IsNullOrWhiteSpace(device.Name) ? device.Name : info.Name ?? "Unknown device",
+                        BatteryLevel = data[0], IsConnected = true, DeviceType = DetectDeviceType(info.Name),
+                        BluetoothAddress = device.BluetoothAddress != 0 ? device.BluetoothAddress : BluetoothDeviceModel.ExtractMacAddress(info.Id),
+                        ProviderSource = "BLE GATT", LastUpdated = DateTime.Now
+                    };
+                    if (model.Name.Trim().Equals("MX Master 2S", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var status = await LogitechHidBatteryProvider.ReadMx2sAsync(model.BluetoothAddress, token);
+                        if (status != null)
+                        {
+                            model.IsCharging = status.IsCharging;
+                            model.ChargeReportedAt = DateTime.Now;
+                            model.ProviderSource = "BLE GATT / HID++";
+                        }
+                    }
+                    return model;
+                }
+            }
+            finally
+            {
+                foreach (var service in services.Services) service.Dispose();
             }
         }
         catch { }

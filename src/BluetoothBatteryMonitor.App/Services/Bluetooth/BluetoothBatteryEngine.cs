@@ -95,6 +95,7 @@ public class BluetoothBatteryEngine : IDisposable
         {
             StatusChanged?.Invoke(this, "Scanning Bluetooth devices...");
 
+            var scanStarted = DateTime.Now;
             var connectionSnapshot = await BluetoothConnectionChecker.CaptureSnapshotAsync(_audioManager);
 
             // Update connection state of cached devices with live snapshot
@@ -156,6 +157,13 @@ public class BluetoothBatteryEngine : IDisposable
             // Run codec detection and notification checks ONLY on confirmed connected devices
             foreach (var activeDev in CurrentDevices)
             {
+                // A percentage-only update must not keep an old charge flag alive.
+                if (activeDev.ChargeReportedAt < scanStarted)
+                {
+                    activeDev.ChargeReportedAt = null;
+                    activeDev.IsCharging = false;
+                    activeDev.SwitchBatteryStep = null;
+                }
                 if (activeDev.IsConnected && (activeDev.Type is DeviceType.Headphones or DeviceType.Earbuds or DeviceType.Speaker))
                 {
                     activeDev.AudioCodec = _codecDetector.DetectCodec(activeDev);
@@ -415,6 +423,11 @@ public class BluetoothBatteryEngine : IDisposable
             master.SecondaryBluetoothAddress = secondary.SecondaryBluetoothAddress;
         }
 
+        // A Windows percentage alone cannot cancel a recent HID++ charge flag.
+        var chargeSource = secondary.ChargeReported && (!master.ChargeReported || secondary.ChargeReportedAt > master.ChargeReportedAt)
+            ? secondary : master;
+        bool? charge = chargeSource.ChargeReported ? chargeSource.IsCharging : null;
+
         // Battery telemetry:
         // 1. For TWS devices: transfer all component levels (Left, Right, Case)
         if (secondary.IsTws)
@@ -478,6 +491,13 @@ public class BluetoothBatteryEngine : IDisposable
                     }
                 }
             }
+        }
+
+        if (charge.HasValue)
+        {
+            master.ChargeReportedAt = chargeSource.ChargeReportedAt;
+            master.SwitchBatteryStep = chargeSource.SwitchBatteryStep;
+            master.IsCharging = charge.Value;
         }
 
         // Connection status: device is connected if either node is connected
@@ -594,9 +614,30 @@ public class BluetoothBatteryEngine : IDisposable
             // Direct in-place update for identical node ID (connection status receives fresh value)
             if (string.Equals(target.Id, newDev.Id, StringComparison.OrdinalIgnoreCase))
             {
+                if (newDev.LastUpdated < target.LastUpdated)
+                {
+                    if (newDev.ChargeReported && (!target.ChargeReported || newDev.ChargeReportedAt > target.ChargeReportedAt))
+                    {
+                        target.ChargeReportedAt = newDev.ChargeReportedAt;
+                        target.IsCharging = newDev.IsCharging;
+                        target.SwitchBatteryStep = newDev.SwitchBatteryStep;
+                    }
+                    return target;
+                }
+                if (newDev.ProviderSource.StartsWith("Nintendo Switch HID", StringComparison.Ordinal))
+                {
+                    // A missing report on reconnect must clear the old level and charge flag.
+                    target.SwitchBatteryStep = newDev.SwitchBatteryStep;
+                    target.BatteryLevel = newDev.BatteryLevel;
+                    target.ProviderSource = newDev.ProviderSource;
+                }
                 target.IsConnected = newDev.IsConnected;
                 if (newDev.BatteryLevel.HasValue) target.BatteryLevel = newDev.BatteryLevel;
-                target.IsCharging = newDev.IsCharging;
+                if (newDev.ChargeReported || !target.ChargeReported || !newDev.ProviderSource.StartsWith("Windows PnP", StringComparison.Ordinal))
+                {
+                    target.ChargeReportedAt = newDev.ChargeReportedAt;
+                    target.IsCharging = newDev.IsCharging;
+                }
                 target.LastUpdated = newDev.LastUpdated;
                 if (!string.IsNullOrWhiteSpace(newDev.Name) && !BluetoothDeviceModel.IsGenericName(newDev.Name)) target.Name = newDev.Name;
                 if (!string.IsNullOrWhiteSpace(newDev.AudioCodec)) target.AudioCodec = newDev.AudioCodec;

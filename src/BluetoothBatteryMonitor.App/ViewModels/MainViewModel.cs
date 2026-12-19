@@ -265,7 +265,7 @@ public partial class MainViewModel : ObservableObject
     private void CalculateLowestBattery()
     {
         var connectedWithBattery = Devices
-            .Where(d => d.IsConnected && d.HasBattery && d.BatteryProgress >= 0)
+            .Where(d => d.IsConnected && d.HasBattery && !d.IsBatteryCategory && d.BatteryProgress >= 0)
             .ToList();
 
         if (connectedWithBattery.Count == 0)
