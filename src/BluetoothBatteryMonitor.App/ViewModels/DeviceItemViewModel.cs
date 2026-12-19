@@ -42,7 +42,10 @@ public partial class DeviceItemViewModel : ObservableObject
     private Brush _batteryBrush = new SolidColorBrush(Color.FromRgb(16, 185, 129));
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ChargingStatusText))]
     private bool _isCharging;
+
+    public string ChargingStatusText => IsCharging ? "Charging" : "Charging status unavailable";
 
     [ObservableProperty]
     private bool _isConnected = false;

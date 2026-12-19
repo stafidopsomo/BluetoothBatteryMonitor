@@ -298,6 +298,9 @@
                                                      FontWeight="SemiBold"
                                                      Foreground="#F59E0B" />
                                             </TextBlock>
+                                            <TextBlock Text="{Binding ChargingStatusText}"
+                                                       FontSize="10"
+                                                       Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
                                         </StackPanel>
 
                                         <!-- Pil Yüzdesi ve Şarj Simgesi -->

@@ -22,6 +22,7 @@ public class WindowsPnpBatteryProvider : IBluetoothBatteryProvider
     private static readonly string[] RequestedProperties =
     [
         PnpBatteryKey,
+        "System.Devices.Present",
         SystemIsConnectedKey,
         "System.ItemNameDisplay"
     ];
@@ -47,6 +48,10 @@ public class WindowsPnpBatteryProvider : IBluetoothBatteryProvider
             foreach (var info in deviceInfos)
             {
                 if (cancellationToken.IsCancellationRequested) break;
+
+                // Windows keeps battery values on old, no-longer-present device nodes.
+                if (info.Properties.TryGetValue("System.Devices.Present", out var present) && present is bool isPresent && !isPresent)
+                    continue;
 
                 int? battery = ExtractBatteryLevel(info);
                 if (battery.HasValue)

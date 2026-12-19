@@ -42,7 +42,7 @@ public class NintendoSwitchTests
     }
 
     [Fact]
-    public void TryParseNintendoReport_Report0x3F_LowBatteryDischarging_ParsesCorrectly()
+    public void TryParseNintendoReport_Report0x3F_DoesNotInterpretButtonsAsBattery()
     {
         byte[] report = new byte[12];
         report[0] = 0x3F; // Simple Report ID
@@ -52,8 +52,8 @@ public class NintendoSwitchTests
 
         bool success = AppNintendo.TryParseNintendoReport(report, out int? level, out bool isCharging);
 
-        Assert.True(success);
-        Assert.Equal(30, level);
+        Assert.False(success);
+        Assert.Null(level);
         Assert.False(isCharging);
     }
 

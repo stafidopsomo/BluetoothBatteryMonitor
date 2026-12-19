@@ -19,6 +19,7 @@ public class BluetoothBatteryEngine : IDisposable
     private readonly IAudioEndpointManager _audioManager;
     private readonly ConcurrentDictionary<string, BluetoothDeviceModel> _devices = new();
     private readonly SemaphoreSlim _scanLock = new(1, 1);
+    private readonly ConcurrentDictionary<IBluetoothBatteryProvider, Task<IReadOnlyList<BluetoothDeviceModel>>> _pendingScans = new();
 
     private Timer? _pollingTimer;
     private bool _isSessionLocked;
@@ -34,8 +35,8 @@ public class BluetoothBatteryEngine : IDisposable
             lock (_deviceLockObj)
             {
                 return AggregateDevices(_devices.Values)
-                    .OrderByDescending(d => d.IsConnected)
-                    .ThenByDescending(d => GetDeviceTypePriority(d.Type))
+                    .Where(d => d.IsConnected)
+                    .OrderByDescending(d => GetDeviceTypePriority(d.Type))
                     .ThenBy(d => d.Name)
                     .ToList();
             }
@@ -103,8 +104,9 @@ public class BluetoothBatteryEngine : IDisposable
             {
                 try
                 {
-                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                    return await p.GetDevicesAsync(cts.Token);
+                    var task = _pendingScans.GetOrAdd(p, provider => provider.GetDevicesAsync());
+                    try { return await task.WaitAsync(TimeSpan.FromSeconds(10)); }
+                    finally { if (task.IsCompleted) _pendingScans.TryRemove(p, out _); }
                 }
                 catch
                 {

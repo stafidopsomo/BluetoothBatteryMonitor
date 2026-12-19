@@ -49,10 +49,11 @@ public class NintendoSwitchBatteryProvider : IBluetoothBatteryProvider
         try
         {
             // 1. Scan PnP devices
-            string aqs = $"(System.Devices.DeviceInstanceId:~~\"{NintendoVendorId}\")";
+            string aqs = $"(System.Devices.DeviceInstanceId:~~\"{NintendoVendorId}\" OR System.Devices.DeviceInstanceId:~~\"VID&0002057E\")";
             var props = new[]
             {
                 PnpBatteryKey,
+                "System.Devices.Present",
                 "System.ItemNameDisplay",
                 "System.Devices.Connected"
             };
@@ -61,6 +62,7 @@ public class NintendoSwitchBatteryProvider : IBluetoothBatteryProvider
             foreach (var dev in pnpDevices)
             {
                 if (cancellationToken.IsCancellationRequested) break;
+                if (dev.Properties.TryGetValue("System.Devices.Present", out var present) && present is bool isPresent && !isPresent) continue;
 
                 ushort pid = ExtractPid(dev.Id);
                 if (!IsNintendoControllerPid(pid)) continue;
@@ -239,8 +241,8 @@ public class NintendoSwitchBatteryProvider : IBluetoothBatteryProvider
     }
 
     /// <summary>
-    /// Parses Nintendo Switch HID Input Report 0x21, 0x30, 0x31 or 0x3F bytes.
-    /// Byte 2 (or Simple Report Byte 2) high nibble contains battery level step and charging status.
+    /// Parses battery-bearing Nintendo Switch HID Input Reports 0x21, 0x30 and 0x31.
+    /// Simple HID report 0x3F contains buttons, not battery information.
     /// </summary>
     public static bool TryParseNintendoReport(byte[] report, out int? batteryLevel, out bool isCharging)
     {
@@ -254,9 +256,7 @@ public class NintendoSwitchBatteryProvider : IBluetoothBatteryProvider
 
         byte reportId = report[0];
 
-        // Report 0x21, 0x30, 0x31: Battery info in Byte 2
-        // Report 0x3F: Battery info in Byte 2
-        if (reportId is 0x21 or 0x30 or 0x31 or 0x3F)
+        if (reportId is 0x21 or 0x30 or 0x31)
         {
             byte batByte = report[2];
             int nibble = (batByte >> 4) & 0x0F;

@@ -118,7 +118,7 @@ public static class BluetoothConnectionChecker
                 }
             }
 
-            // 6. No proof of active connection in the system -> disconnected
+            // Only confirmed connections are shown.
             return false;
         }
 
@@ -215,6 +215,9 @@ public static class BluetoothConnectionChecker
                 if (secStatus == true) return true;
             }
 
+            // BLE GATT reports its connection state directly from Windows, even when
+            // the association snapshot does not contain that device.
+            if (model.ProviderSource == "BLE GATT" && model.IsConnected) return true;
             return status ?? false;
         }
     }

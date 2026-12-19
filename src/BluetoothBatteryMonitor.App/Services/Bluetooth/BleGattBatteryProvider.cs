@@ -21,108 +21,62 @@ public class BleGattBatteryProvider : IBluetoothBatteryProvider
 
     private readonly ConcurrentDictionary<string, BluetoothLEDevice> _activeDevices = new();
     private readonly ConcurrentDictionary<string, GattCharacteristic> _subscribedCharacteristics = new();
-    private bool _isMonitoring;
 
     public async Task<IReadOnlyList<BluetoothDeviceModel>> GetDevicesAsync(CancellationToken cancellationToken = default)
     {
-        var resultList = new List<BluetoothDeviceModel>();
-
         try
         {
-            // Scan paired BLE devices
             string selector = BluetoothLEDevice.GetDeviceSelectorFromPairingState(true);
-            var deviceInfos = await DeviceInformation.FindAllAsync(selector).AsTask(cancellationToken);
+            var infos = await DeviceInformation.FindAllAsync(selector).AsTask(cancellationToken);
+            var results = await Task.WhenAll(infos.Select(info => ReadDeviceAsync(info, cancellationToken)));
+            return results.Where(model => model != null).Select(model => model!).ToList();
+        }
+        catch { return Array.Empty<BluetoothDeviceModel>(); }
+    }
 
-            foreach (var info in deviceInfos)
+    private async Task<BluetoothDeviceModel?> ReadDeviceAsync(DeviceInformation info, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(4));
+            var token = timeout.Token;
+            using var device = await BluetoothLEDevice.FromIdAsync(info.Id).AsTask(token);
+            if (device == null || device.ConnectionStatus != BluetoothConnectionStatus.Connected) return null;
+            // RK N80 has been observed returning a fixed 100 via GATT while its
+            // Windows battery property changes. Prefer the latter until verified.
+            if ((device.Name ?? info.Name ?? "").Contains("RK N80", StringComparison.OrdinalIgnoreCase)) return null;
+            var services = await device.GetGattServicesForUuidAsync(GattServiceUuids.Battery, BluetoothCacheMode.Uncached).AsTask(token);
+            if (services.Status != GattCommunicationStatus.Success || services.Services.Count == 0) return null;
+            foreach (var service in services.Services)
             {
-                if (cancellationToken.IsCancellationRequested) break;
-
-                try
+                var chars = await service.GetCharacteristicsForUuidAsync(GattCharacteristicUuids.BatteryLevel, BluetoothCacheMode.Uncached).AsTask(token);
+                if (chars.Status != GattCommunicationStatus.Success || chars.Characteristics.Count == 0) continue;
+                var characteristic = chars.Characteristics[0];
+                var reading = await characteristic.ReadValueAsync(BluetoothCacheMode.Uncached).AsTask(token);
+                if (reading.Status != GattCommunicationStatus.Success || reading.Value == null) continue;
+                byte[] data = reading.Value.ToArray();
+                if (data.Length == 0 || data[0] > 100) continue;
+                var model = new BluetoothDeviceModel
                 {
-                    using var bleDevice = await BluetoothLEDevice.FromIdAsync(info.Id).AsTask(cancellationToken);
-                    if (bleDevice == null) continue;
-
-                    // Query Battery Service (0x180F)
-                    var servicesResult = await bleDevice.GetGattServicesForUuidAsync(
-                        GattServiceUuids.Battery,
-                        BluetoothCacheMode.Uncached).AsTask(cancellationToken);
-
-                    if (servicesResult.Status != GattCommunicationStatus.Success || servicesResult.Services.Count == 0)
-                    {
-                        // Retry from cache
-                        servicesResult = await bleDevice.GetGattServicesForUuidAsync(
-                            GattServiceUuids.Battery,
-                            BluetoothCacheMode.Cached).AsTask(cancellationToken);
-                    }
-
-                    if (servicesResult.Status == GattCommunicationStatus.Success && servicesResult.Services.Count > 0)
-                    {
-                        foreach (var service in servicesResult.Services)
-                        {
-                            var charResult = await service.GetCharacteristicsForUuidAsync(
-                                GattCharacteristicUuids.BatteryLevel,
-                                BluetoothCacheMode.Uncached).AsTask(cancellationToken);
-
-                            if (charResult.Status == GattCommunicationStatus.Success && charResult.Characteristics.Count > 0)
-                            {
-                                var batteryChar = charResult.Characteristics[0];
-                                var readResult = await batteryChar.ReadValueAsync(BluetoothCacheMode.Uncached).AsTask(cancellationToken);
-
-                                if (readResult.Status == GattCommunicationStatus.Success && readResult.Value != null)
-                                {
-                                    byte[] data = readResult.Value.ToArray();
-                                    if (data.Length > 0)
-                                    {
-                                        int level = data[0];
-                                        var model = new BluetoothDeviceModel
-                                        {
-                                            Id = info.Id,
-                                            Name = !string.IsNullOrWhiteSpace(bleDevice.Name) ? bleDevice.Name : info.Name,
-                                            BatteryLevel = level,
-                                            IsConnected = bleDevice.ConnectionStatus == BluetoothConnectionStatus.Connected,
-                                            DeviceType = DetectDeviceType(info.Name),
-                                            BluetoothAddress = bleDevice.BluetoothAddress != 0 ? bleDevice.BluetoothAddress : BluetoothDeviceModel.ExtractMacAddress(info.Id),
-                                            ProviderSource = "BLE GATT",
-                                            LastUpdated = DateTime.Now
-                                        };
-
-                                        resultList.Add(model);
-
-                                        // Subscribe to characteristic notifications if monitoring is active
-                                        if (_isMonitoring)
-                                        {
-                                            _ = SubscribeToBatteryNotificationAsync(info.Id, batteryChar, model);
-                                        }
-
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                catch
-                {
-                    // Continue to next device if communication fails
-                }
+                    Id = info.Id, Name = !string.IsNullOrWhiteSpace(device.Name) ? device.Name : info.Name ?? "Unknown device",
+                    BatteryLevel = data[0], IsConnected = true, DeviceType = DetectDeviceType(info.Name),
+                    BluetoothAddress = device.BluetoothAddress != 0 ? device.BluetoothAddress : BluetoothDeviceModel.ExtractMacAddress(info.Id),
+                    ProviderSource = "BLE GATT", LastUpdated = DateTime.Now
+                };
+                return model;
             }
         }
-        catch
-        {
-            // General scan error
-        }
-
-        return resultList;
+        catch { }
+        return null;
     }
 
     public void StartMonitoring()
     {
-        _isMonitoring = true;
     }
 
     public void StopMonitoring()
     {
-        _isMonitoring = false;
         foreach (var pair in _subscribedCharacteristics)
         {
             try
