@@ -37,6 +37,7 @@ public class NintendoSwitchBatteryProvider : IBluetoothBatteryProvider
     public const ushort PidJoyConChargingGrip = 0x200E;
 
     private readonly ConcurrentDictionary<string, BluetoothDeviceModel> _devices = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, Task<NintendoBatteryInfo?>> _pendingHidReads = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _monitoringCts;
     private Task? _monitoringTask;
     private bool _isMonitoring;
@@ -102,7 +103,8 @@ public class NintendoSwitchBatteryProvider : IBluetoothBatteryProvider
             var hidDevices = await DeviceInformation.FindAllAsync(hidSelector).AsTask(cancellationToken);
 
             var nintendoHid = hidDevices
-                .Where(d => d.Id.Contains(NintendoVendorId, StringComparison.OrdinalIgnoreCase))
+                .Where(d => d.Id.Contains(NintendoVendorId, StringComparison.OrdinalIgnoreCase) ||
+                            d.Id.Contains("VID&0002057E", StringComparison.OrdinalIgnoreCase))
                 .ToList();
 
             foreach (var hidDev in nintendoHid)
@@ -112,7 +114,11 @@ public class NintendoSwitchBatteryProvider : IBluetoothBatteryProvider
                 ushort pid = ExtractPid(hidDev.Id);
                 if (!IsNintendoControllerPid(pid)) continue;
 
-                var telemetry = await QueryHidTelemetryAsync(hidDev.Id, pid, cancellationToken);
+                var read = _pendingHidReads.GetOrAdd(hidDev.Id, path => QueryHidTelemetryAsync(path, pid, CancellationToken.None));
+                NintendoBatteryInfo? telemetry = null;
+                try { telemetry = await read.WaitAsync(TimeSpan.FromMilliseconds(750), cancellationToken); }
+                catch (TimeoutException) { }
+                finally { if (read.IsCompleted) _pendingHidReads.TryRemove(hidDev.Id, out _); }
                 if (telemetry != null)
                 {
                     string modelName = telemetry.ModelName;
