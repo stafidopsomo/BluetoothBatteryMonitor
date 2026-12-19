@@ -21,7 +21,7 @@ public record UpdateCheckResult(
 
 public class UpdateCheckService
 {
-    private const string GitHubApiLatestReleaseUrl = "https://api.github.com/repos/Kaandonmez/BluetoothBatteryMonitor/releases/latest";
+    private const string GitHubApiLatestReleaseUrl = "https://api.github.com/repos/stafidopsomo/BluetoothBatteryMonitor/releases/latest";
     private readonly HttpClient _httpClient;
 
     public UpdateCheckService(HttpClient? httpClient = null)

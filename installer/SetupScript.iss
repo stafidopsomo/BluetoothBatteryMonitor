@@ -6,7 +6,7 @@
 #define MyAppVersion "1.0.0"
 #endif
 #define MyAppPublisher "Kaan Donmez"
-#define MyAppURL "https://github.com/Kaandonmez/BluetoothBatteryMonitor"
+#define MyAppURL "https://github.com/stafidopsomo/BluetoothBatteryMonitor"
 #define MyAppExeName "BluetoothBatteryMonitor.App.exe"
 
 [Setup]

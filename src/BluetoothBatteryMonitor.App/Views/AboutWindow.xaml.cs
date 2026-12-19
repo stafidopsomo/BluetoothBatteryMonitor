@@ -37,7 +37,7 @@ public partial class AboutWindow : FluentWindow
                 if (result.HasUpdate)
                 {
                     btn.Content = LocalizationService.GetString("Update_Available", result.LatestVersion);
-                    UpdateCheckService.OpenUrl(result.DownloadUrl ?? result.ReleaseUrl ?? "https://github.com/Kaandonmez/BluetoothBatteryMonitor/releases/latest");
+                    UpdateCheckService.OpenUrl(result.DownloadUrl ?? result.ReleaseUrl ?? "https://github.com/stafidopsomo/BluetoothBatteryMonitor/releases/latest");
                 }
                 else if (!string.IsNullOrEmpty(result.ErrorMessage))
                 {
