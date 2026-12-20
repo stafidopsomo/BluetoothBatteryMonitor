@@ -22,16 +22,18 @@ public partial class FlyoutWindow : FluentWindow
     private bool _pinned;
     private double? _savedLeft;
     private double? _savedTop;
+    private string? _startupMonitor;
 
     public bool IsFlyoutOpen => Visibility == Visibility.Visible && !_isHiding;
     public DateTime LastDeactivatedTime => _lastDeactivatedTime;
     public bool DisableAutoClose { get; set; }
 
-    public FlyoutWindow(MainViewModel viewModel)
+    public FlyoutWindow(MainViewModel viewModel, string? startupMonitor = null)
     {
         InitializeComponent();
         DataContext = viewModel;
         var settings = AppSettings.Load();
+        _startupMonitor = startupMonitor;
         _pinned = settings.PinWindow;
         _savedLeft = settings.WindowLeft;
         _savedTop = settings.WindowTop;
@@ -47,6 +49,11 @@ public partial class FlyoutWindow : FluentWindow
         Loaded += OnLoaded;
         ContentRendered += OnContentRendered;
         SizeChanged += OnSizeChanged;
+        if (_startupMonitor is not null)
+        {
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+            Closed += (_, _) => Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        }
 
         // Track opening and closing of child context menus (e.g. device card threshold menu)
         AddHandler(System.Windows.Controls.ContextMenuService.ContextMenuOpeningEvent,
@@ -101,6 +108,14 @@ public partial class FlyoutWindow : FluentWindow
         }
     }
 
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (_startupMonitor is not null && IsVisible) RepositionFlyout();
+        });
+    }
+
     private void ApplyModernWindowStyling()
     {
         var helper = new WindowInteropHelper(this);
@@ -120,6 +135,12 @@ public partial class FlyoutWindow : FluentWindow
     /// </summary>
     public void RepositionFlyout()
     {
+        if (_startupMonitor is not null &&
+            TaskbarPositionHelper.TryMoveToMonitorCorner(new WindowInteropHelper(this).Handle, _startupMonitor))
+        {
+            return;
+        }
+
         if (_savedLeft.HasValue && _savedTop.HasValue &&
             _savedLeft.Value >= SystemParameters.VirtualScreenLeft - Width + 80 &&
             _savedLeft.Value < SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 80 &&
@@ -312,6 +333,7 @@ public partial class FlyoutWindow : FluentWindow
     private void OnHeaderMouseDown(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton != MouseButton.Left || e.ButtonState != MouseButtonState.Pressed) return;
+        _startupMonitor = null;
         DragMove();
         _savedLeft = Left;
         _savedTop = Top;

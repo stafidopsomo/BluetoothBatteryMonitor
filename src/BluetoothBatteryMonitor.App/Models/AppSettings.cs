@@ -8,6 +8,7 @@ namespace BluetoothBatteryMonitor.App.Models;
 public class AppSettings
 {
     public bool LaunchAtStartup { get; set; } = true;
+    public string? StartupMonitorHardwareId { get; set; }
     public bool EnableNotifications { get; set; } = true;
     public int LowBatteryThreshold { get; set; } = 20;
     public int CriticalBatteryThreshold { get; set; } = 10;

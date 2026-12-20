@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using Microsoft.Win32;
+using BluetoothBatteryMonitor.App.Models;
 
 namespace BluetoothBatteryMonitor.App.Services.System;
 
@@ -35,7 +36,10 @@ public static class StartupManager
                 string? exePath = Process.GetCurrentProcess().MainModule?.FileName;
                 if (!string.IsNullOrEmpty(exePath))
                 {
-                    key.SetValue(AppName, $"\"{exePath}\" --minimized");
+                    var argument = string.IsNullOrWhiteSpace(AppSettings.Load().StartupMonitorHardwareId)
+                        ? "--minimized"
+                        : "--startup";
+                    key.SetValue(AppName, $"\"{exePath}\" {argument}");
                     return true;
                 }
             }

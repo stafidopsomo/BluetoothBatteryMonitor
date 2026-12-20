@@ -17,6 +17,43 @@ public record TaskbarInfo(TaskbarEdge Edge, Rect Bounds);
 
 public static class TaskbarPositionHelper
 {
+    internal static bool TryMoveToMonitorCorner(IntPtr window, string monitorHardwareId)
+    {
+        if (window == IntPtr.Zero || !NativeMethods.GetWindowRect(window, out var bounds))
+            return false;
+
+        NativeMethods.RECT? workArea = null;
+        NativeMethods.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (monitor, _, _, _) =>
+        {
+            var info = new NativeMethods.MONITORINFOEX { Size = Marshal.SizeOf<NativeMethods.MONITORINFOEX>() };
+            if (!NativeMethods.GetMonitorInfo(monitor, ref info)) return true;
+
+            var display = new NativeMethods.DISPLAY_DEVICE { Size = Marshal.SizeOf<NativeMethods.DISPLAY_DEVICE>() };
+            for (uint index = 0; NativeMethods.EnumDisplayDevices(info.DeviceName, index, ref display, 0); index++)
+            {
+                var hardwareId = display.HardwareId.Split('\\').ElementAtOrDefault(1);
+                if (string.Equals(hardwareId, monitorHardwareId, StringComparison.OrdinalIgnoreCase))
+                {
+                    workArea = info.WorkArea;
+                    return false;
+                }
+            }
+
+            return true;
+        }, IntPtr.Zero);
+
+        if (workArea is not { } area) return false;
+
+        // Work area and window rectangle use physical pixels, including on mixed-DPI displays.
+        const int margin = 12;
+        int left = Math.Max(area.Left + margin, area.Right - (bounds.Right - bounds.Left) - margin);
+        int top = Math.Max(area.Top + margin, area.Bottom - (bounds.Bottom - bounds.Top) - margin);
+        if (bounds.Left == left && bounds.Top == top) return true;
+
+        return NativeMethods.SetWindowPos(window, IntPtr.Zero, left, top, 0, 0,
+            NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+    }
+
     public static TaskbarInfo GetTaskbarInfo()
     {
         var workArea = SystemParameters.WorkArea;

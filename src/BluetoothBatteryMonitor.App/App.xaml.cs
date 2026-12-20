@@ -136,7 +136,10 @@ public partial class App : System.Windows.Application
         };
         // 5. ViewModel & Windows
         _mainViewModel = new MainViewModel(_engine, _audioEndpointManager);
-        _flyoutWindow = new FlyoutWindow(_mainViewModel);
+        var startupMonitor = e.Args.Contains("--startup", StringComparer.OrdinalIgnoreCase)
+            ? AppSettings.Load().StartupMonitorHardwareId
+            : null;
+        _flyoutWindow = new FlyoutWindow(_mainViewModel, startupMonitor);
         MainWindow = _flyoutWindow;
 
         // 6. System Tray Manager
